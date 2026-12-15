@@ -12,7 +12,9 @@ import (
 // A command typed in the terminal goes into the host's history, read
 // off the screen once the shell has echoed it, however late the echo
 // comes; one of several lines whole, its lines after the first after the
-// shell's "> "; a password, which the shell does not echo, not at all.
+// shell's "> "; a password, which the shell does not echo, not at all,
+// nor a command typed with a blank before it, as bash's
+// HISTCONTROL=ignorespace and zsh's HIST_IGNORE_SPACE leave out.
 func TestTypedHistory(t *testing.T) {
 	a, p, s, tt, _, srv := barServerSrv(t)
 	tt.ClickAt(760, 260) // in the terminal
@@ -60,7 +62,14 @@ func TestTypedHistory(t *testing.T) {
 	if got := a.hostHistory(id).cmds; slices.ContainsFunc(got, func(c string) bool { return strings.Contains(c, "secret") }) {
 		t.Errorf("the password went into the history: %q", got)
 	}
-	if got, want := a.hostHistory(id).cmds, []string{"ls -la /tmp", "python3 -c '\nprint(1)\n'", "sudo true", "df -h"}; !slices.Equal(got, want) {
+
+	typeLine(" export TOKEN=abc", " export TOKEN=abc\r\ntester@web-1:~$ ")
+	typeLine(" python3 -c '", " python3 -c '\r\n> ")
+	typeLine("print(2)", "print(2)\r\n> ")
+	typeLine("'", "'\r\n2\r\ntester@web-1:~$ ")
+	typeLine("uptime", "uptime\r\n up 1 day\r\ntester@web-1:~$ ")
+	kept("uptime")
+	if got, want := a.hostHistory(id).cmds, []string{"ls -la /tmp", "python3 -c '\nprint(1)\n'", "sudo true", "df -h", "uptime"}; !slices.Equal(got, want) {
 		t.Errorf("history %q, want %q", got, want)
 	}
 }
@@ -69,7 +78,9 @@ func TestTypedHistory(t *testing.T) {
 // as pasted, its indentation and tabs as they were, though the screen
 // shows a tab as blanks and no "> " before its lines; with text typed
 // before it, as the screen shows it. One pasted in another program, as
-// Python's ">>> ", does not. The echo of the paste may come after Enter.
+// Python's ">>> ", does not, nor one that starts with a blank, the
+// paste's own or typed before it. The echo of the paste may come after
+// Enter.
 func TestPastedHistory(t *testing.T) {
 	a, p, s, tt, _, srv := barServerSrv(t)
 	tt.ClickAt(760, 260) // in the terminal
@@ -126,6 +137,14 @@ func TestPastedHistory(t *testing.T) {
 	enter("\r\nstart\r\n  indented\r\ntester@web-1:~$ ")
 	kept("echo start && cat <<'EOF'\n  indented\nEOF")
 
+	paste(" export A=1\nexport B=2", " export A=1\r\nexport B=2")
+	enter("\r\ntester@web-1:~$ ")
+	tt.Type(" ")
+	input(" ")
+	srv.WriteShell(0, []byte(" "))
+	paste("export C=3\nexport D=4", "export C=3\r\nexport D=4")
+	enter("\r\ntester@web-1:~$ ")
+
 	tt.Type("python3")
 	enter("python3\r\nPython 3.13\r\n>>> ")
 	kept("python3")
@@ -153,12 +172,19 @@ func TestPromptCommand(t *testing.T) {
 		{"[tester@web-1 ~]$ echo $ HOME # not a prompt", "echo $ HOME # not a prompt", true},
 		{"$ ls", "ls", true},
 		{"phonebill@wuxi-server1:~$", "", false}, // nothing typed: trimmed
+		{"phonebill@wuxi-server1:~$  export TOKEN=abc", " export TOKEN=abc", true},
+		{"phonebill@wuxi-server1:~$ ls -la   ", "ls -la", true},
 		{">>> print('$ x')", "", false},
 		{`mysql> select "a$ b";`, "", false},
 		{"[sudo] password for tester:", "", false},
 	} {
 		if cmd, ok := promptCommand(c.line); cmd != c.cmd || ok != c.ok {
 			t.Errorf("%q: %q %v, want %q %v", c.line, cmd, ok, c.cmd, c.ok)
+		}
+	}
+	for cmd, hidden := range map[string]bool{" export TOKEN=abc": true, "\tls": true, "ls": false, "": false} {
+		if got := hiddenCommand(cmd); got != hidden {
+			t.Errorf("hiddenCommand(%q) = %v", cmd, got)
 		}
 	}
 	for line, want := range map[string]string{"> print(1)": "print(1)", ">": "", ">  -p 80:80 \\": " -p 80:80 \\"} {

@@ -150,8 +150,9 @@ func (c *enterConn) Read(p []byte) (int, error) {
 
 // promptCommand returns the command typed after the shell's prompt on
 // line: what follows the first "$ ", "# " or "% ", the ends of bash's,
-// root's and zsh's prompts. A prompt that starts with ">", as Python's
-// ">>> ", or has quotes in it, as a program's output, is none.
+// root's and zsh's prompts, the blanks before it kept (hiddenCommand). A
+// prompt that starts with ">", as Python's ">>> ", or has quotes in it,
+// as a program's output, is none.
 func promptCommand(line string) (string, bool) {
 	end := -1
 	for _, m := range []string{"$ ", "# ", "% "} {
@@ -165,7 +166,16 @@ func promptCommand(line string) (string, bool) {
 	if prompt := line[:end]; strings.HasPrefix(prompt, ">") || strings.ContainsAny(prompt, `'"`) {
 		return "", false
 	}
-	return strings.TrimSpace(line[end+2:]), true
+	return strings.TrimRight(line[end+2:], " \t"), true
+}
+
+// hiddenCommand tells whether cmd, as promptCommand returns it, starts
+// with a blank: bash's HISTCONTROL=ignorespace and zsh's HIST_IGNORE_SPACE
+// keep such a command out of the history, as one that sets a secret
+// ("  export TOKEN=..."), and so does the app, the lines that go on with
+// it after "> " too.
+func hiddenCommand(cmd string) bool {
+	return strings.HasPrefix(cmd, " ") || strings.HasPrefix(cmd, "\t")
 }
 
 // continuedLine returns the text of a line of the shell's "> " prompt,
@@ -189,8 +199,10 @@ func (a *App) typedLine(s *Session, p *pane, text, pasted string) {
 	}
 	if cmd, ok := pastedCommand(text, pasted); ok {
 		a.keepTyped(s, p)
-		p.typed = []string{cmd}
-		a.settleTypedLater(s, p)
+		if cmd != "" {
+			p.typed = []string{cmd}
+			a.settleTypedLater(s, p)
+		}
 		return
 	}
 	line := lastLine(text)
@@ -200,8 +212,8 @@ func (a *App) typedLine(s *Session, p *pane, text, pasted string) {
 		return
 	}
 	a.keepTyped(s, p)
-	if cmd, ok := promptCommand(line); ok && cmd != "" {
-		p.typed = []string{cmd}
+	if cmd, ok := promptCommand(line); ok && cmd != "" && !hiddenCommand(cmd) {
+		p.typed = []string{strings.TrimSpace(cmd)}
 		a.settleTypedLater(s, p)
 	}
 }
@@ -217,7 +229,9 @@ const pastedLinesMore = 10
 // lines after, when they hold the paste, as pastedText keeps it. When
 // they are the paste alone, it is the paste itself, as typed tabs show as
 // blanks on the screen. A paste in another program, as Python's ">>> "
-// and "... ", is none.
+// and "... ", is none. A command that starts with a blank, typed before
+// the paste or the paste's own (hiddenCommand), is "", with true once
+// the screen holds the paste.
 func pastedCommand(text, pasted string) (string, bool) {
 	if !strings.Contains(pasted, "\n") {
 		return "", false
@@ -231,10 +245,14 @@ func pastedCommand(text, pasted string) (string, bool) {
 		}
 		cmd := strings.Join(append([]string{first}, lines[i+1:]...), "\n")
 		switch got := squeeze(cmd); {
+		case !strings.Contains(got, want):
+			continue
+		case hiddenCommand(first):
+			return "", true
 		case got == want:
 			return pasted, true
-		case strings.Contains(got, want):
-			return cmd, true
+		default:
+			return strings.TrimSpace(cmd), true
 		}
 	}
 	return "", false
